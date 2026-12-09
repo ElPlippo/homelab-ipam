@@ -1,0 +1,15 @@
+[Unit]
+Description=Homelab IPAM Firewall (DNS/Web nur aus internen Netzen)
+After=network-pre.target
+Before=network.target named.service caddy.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Tabelle ipam_guard laden; Zusatznetze/-ports (20-/21-ipam-*.nft) schreibt ipam-helper aus den Einstellungen
+ExecStart=/bin/sh -c 'for f in /etc/nftables.d/*ipam*.nft; do /usr/sbin/nft -f "$f" || exit 1; done'
+ExecStop=-/usr/sbin/nft delete table inet ipam_guard
+
+[Install]
+WantedBy=multi-user.target

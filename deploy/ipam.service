@@ -1,0 +1,21 @@
+[Unit]
+Description=Homelab IPAM (DDI-Backend)
+After=network-online.target named.service isc-kea-dhcp4-server.service isc-kea-dhcp6-server.service isc-kea-dhcp-ddns-server.service
+Wants=network-online.target
+
+[Service]
+User=ipam
+Group=ipam
+SupplementaryGroups=bind _kea systemd-journal _dnsdist
+Environment=PYTHONPATH=/opt/ipam/backend
+WorkingDirectory=/var/lib/ipam
+ExecStart=/opt/ipam/venv/bin/uvicorn ipam.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header
+Restart=on-failure
+RestartSec=3
+UMask=0027
+
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

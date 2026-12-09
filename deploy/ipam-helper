@@ -1,0 +1,375 @@
+#!/usr/bin/python3 -I
+"""Privilegierter Helfer fuer das IPAM. Erlaubt nur fest definierte Aktionen.
+Aufruf (als Benutzer ipam): sudo /usr/local/sbin/ipam-helper <aktion> [args]"""
+import ipaddress, json, os, re, shutil, subprocess, sys, tempfile
+
+SERVICES = {"named", "dnsdist", "isc-kea-dhcp4-server", "isc-kea-dhcp6-server", "isc-kea-dhcp-ddns-server", "caddy"}
+EXTRA_FILE = "/etc/nftables.d/20-ipam-extra.nft"
+PORTS_FILE = "/etc/nftables.d/21-ipam-ports.nft"
+CADDYFILE = "/etc/caddy/Caddyfile"
+TLS_DIR = "/etc/caddy/tls"
+TLS_CERT, TLS_KEY = f"{TLS_DIR}/cert.pem", f"{TLS_DIR}/key.pem"
+CA_DIR = "/etc/caddy/ca"
+CA_CERT, CA_KEY, CA_CONF = f"{CA_DIR}/root.crt", f"{CA_DIR}/root.key", f"{CA_DIR}/config.json"
+CADDY_DATA = "/var/lib/caddy/.local/share/caddy"
+WEB_CONF = "/etc/caddy/ipam-web.json"
+IN_DOCKER = os.path.exists("/.dockerenv") or os.environ.get("IPAM_RUNTIME") == "docker"
+
+
+SUPERVISORCTL = ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf"]
+
+
+def svc(action, name, check=False):
+    """Dienst steuern: systemd auf normalen Hosts, supervisord im Docker-Container."""
+    if IN_DOCKER:
+        if action == "reload" and name == "caddy":
+            cmd = ["/usr/bin/caddy", "reload", "--config", CADDYFILE, "--adapter", "caddyfile", "--force"]
+        else:
+            cmd = SUPERVISORCTL + [{"enable": "start", "disable": "stop"}.get(action, action), name]
+    elif action in ("enable", "disable"):
+        cmd = ["/usr/bin/systemctl", action, "--now", name]
+    else:
+        cmd = ["/usr/bin/systemctl", action, name]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if IN_DOCKER and "ERROR" in r.stdout and r.returncode == 0:
+        r = subprocess.CompletedProcess(cmd, 1, r.stdout, r.stdout)
+    return r
+
+
+def _web_conf():
+    try:
+        d = json.load(open(WEB_CONF))
+    except (OSError, ValueError):
+        d = {}
+    return {"http_port": int(d.get("http_port", 80)), "https_port": int(d.get("https_port", 443)),
+            "local_only": bool(d.get("local_only", False))}
+
+
+def _is_ip(s):
+    try:
+        ipaddress.ip_address(s); return True
+    except ValueError:
+        return False
+
+
+def _ossl(*args, data=""):
+    r = subprocess.run(["/usr/bin/openssl", *args], input=data, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("openssl: " + (r.stderr.strip().splitlines() or ["Fehler"])[-1])
+    return r.stdout
+
+
+def _write(path, data, mode, owner="root", group="caddy"):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "w") as f:
+        f.write(data)
+    os.chmod(tmp, mode); shutil.chown(tmp, owner, group)
+    os.replace(tmp, path)
+
+
+def _ca_conf():
+    if not os.path.exists(CA_CERT):
+        return None
+    try:
+        return json.load(open(CA_CONF))
+    except (OSError, ValueError):
+        return {"id": "ipam", "name": "IPAM CA", "acme": False, "acme_hours": 720}
+
+
+# ------------------------------------------------------------------ Caddyfile
+def cert_names(cert):
+    txt = _ossl("x509", "-noout", "-ext", "subjectAltName", data=cert)
+    names = []
+    for kind, v in re.findall(r"(DNS|IP Address):([^,\s]+)", txt):
+        v = v.strip().lower()
+        if kind == "DNS" and re.fullmatch(r"(\*\.)?[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*", v):
+            names.append(v)
+        elif kind != "DNS" and _is_ip(v):
+            names.append(str(ipaddress.ip_address(v)))
+    if not names:   # altes Zertifikat ohne SAN: CN verwenden
+        m = re.search(r"CN\s*=\s*([^,/\n]+)", _ossl("x509", "-noout", "-subject", data=cert))
+        if m and re.fullmatch(r"(\*\.)?[a-z0-9.-]+", m.group(1).strip().lower()):
+            names.append(m.group(1).strip().lower())
+    return list(dict.fromkeys(names))
+
+
+def caddyfile():
+    """Erzeugt das Caddyfile aus dem Zustand auf der Platte (eigenes Zertifikat, IPAM-CA, ACME)."""
+    names = cert_names(open(TLS_CERT).read()) if os.path.exists(TLS_CERT) else []
+    ca = _ca_conf()
+    sni = next((n for n in names if not n.startswith("*.") and not _is_ip(n)), "ipam.local")
+    issuer = "der IPAM-CA" if ca else "der lokalen CA (Caddy \"internal\" PKI)"
+    out = ["# Homelab IPAM - generiert durch ipam-helper. Nicht manuell bearbeiten:",
+           "# Aenderungen ueber die GUI (Server-Einstellungen > HTTPS-Zertifikat, Zertifizierungsstelle).",
+           f"# Namen ohne eigenes Zertifikat erhalten bei Bedarf eines {issuer}.",
+           "{", "\tskip_install_trust", f"\tdefault_sni {sni}"]
+    web = _web_conf()
+    if web["http_port"] != 80:
+        out.append(f"\thttp_port {web['http_port']}")
+    if web["https_port"] != 443:
+        out.append(f"\thttps_port {web['https_port']}")
+    if web["local_only"]:   # hinter einem Reverse-Proxy (z.B. Nginx Proxy Manager)
+        out.append("\tdefault_bind 127.0.0.1 [::1]")
+    out += [
+           "\ton_demand_tls {", "\t\task http://127.0.0.1:8000/api/internal/tls-ask", "\t}",
+           "\tpki {", "\t\tca local {", '\t\t\tname "Homelab IPAM CA"', "\t\t}"]
+    if ca:
+        cid, hours = ca["id"], int(ca.get("acme_hours", 720))
+        name = re.sub(r'["\\\n{}]', "", ca.get("name", "IPAM CA"))[:64]
+        out += [f"\t\tca {cid} {{", f'\t\t\tname "{name}"', f"\t\t\tintermediate_lifetime {hours + 24}h",
+                "\t\t\troot {", f"\t\t\t\tcert {CA_CERT}", f"\t\t\t\tkey {CA_KEY}", "\t\t\t}", "\t\t}"]
+    out += ["\t}", "}", "", "(ipam_site) {", "\tencode zstd gzip", "\theader {",
+            '\t\tStrict-Transport-Security "max-age=31536000"', "\t\tX-Content-Type-Options nosniff",
+            "\t\tX-Frame-Options DENY", "\t\tReferrer-Policy same-origin", "\t\t-Server", "\t}"]
+    if ca and ca.get("acme"):
+        out += ["\thandle /acme/* {", "\t\tacme_server {", f"\t\t\tca {ca['id']}", f"\t\t\tlifetime {int(ca.get('acme_hours', 720))}h",
+                "\t\t\tsign_with_root", "\t\t}", "\t}"]
+    out += ["\thandle {", "\t\treverse_proxy 127.0.0.1:8000", "\t}", "}", ""]
+    if names:
+        out += [", ".join(names) + " {", f"\ttls {TLS_CERT} {TLS_KEY}", "\timport ipam_site", "}", ""]
+    out += ["https:// {"]
+    if ca:
+        out += ["\ttls {", "\t\tissuer internal {", f"\t\t\tca {ca['id']}", "\t\t\tsign_with_root", "\t\t}", "\t\ton_demand", "\t}"]
+    else:
+        out += ["\ttls internal {", "\t\ton_demand", "\t}"]
+    out += ["\timport ipam_site", "}", "",
+            "http:// {", "\t# Sperrliste und CA-Zertifikate muessen per HTTP erreichbar sein (vor dem Import der CA)", "\t@plain path /pki/* /api/ca.crt", "\thandle @plain {",
+            "\t\treverse_proxy 127.0.0.1:8000", "\t}", "\thandle {", "\t\tredir https://{host}{uri} permanent", "\t}", "}", ""]
+    return "\n".join(out)
+
+
+def validate_caddyfile():
+    """Prueft das Caddyfile als Benutzer caddy mit einem leeren Wegwerf-Datenverzeichnis.
+    (Das echte Verzeichnis geht nicht: der laufende Caddy sperrt dort u.a. die ACME-Datenbank.)"""
+    tmp = tempfile.mkdtemp(prefix="caddy-validate-")
+    try:
+        shutil.chown(tmp, "caddy", "caddy")
+        r = subprocess.run(["/usr/sbin/runuser", "-u", "caddy", "--", "/usr/bin/env", "-u", "XDG_DATA_HOME", "-u", "XDG_CONFIG_HOME",
+                            f"HOME={tmp}", "/usr/bin/caddy", "validate", "--config", CADDYFILE, "--adapter", "caddyfile"],
+                           capture_output=True, text=True, cwd="/")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if r.returncode:
+        err = [l for l in (r.stderr or r.stdout).splitlines() if "rror" in l]
+        raise RuntimeError("Caddy-Konfiguration abgelehnt: " + (err[-1] if err else "unbekannter Fehler")[-400:])
+
+
+def reload_caddy():
+    r = svc("reload", "caddy")
+    if r.returncode:
+        err = [l for l in (r.stderr or r.stdout).splitlines() if "rror" in l]
+        raise RuntimeError("Caddy konnte nicht neu geladen werden: " + (err[-1] if err else r.stderr.strip())[-400:])
+
+
+def apply_caddyfile():
+    """Schreibt das Caddyfile, prueft es und laedt Caddy neu (ohne Rollback - siehe _transaction)."""
+    with open(CADDYFILE, "w") as f:
+        f.write(caddyfile())
+    validate_caddyfile()
+    reload_caddy()
+
+
+def _transaction(paths, change):
+    """Fuehrt change() aus und wendet das Caddyfile an. Bei Fehler werden erst die Dateien in paths und das
+    Caddyfile zurueckgesetzt und danach Caddy mit dem alten Stand neu geladen."""
+    old = {p: open(p).read() for p in paths if os.path.exists(p)}
+    old_cf = open(CADDYFILE).read()
+    try:
+        change()
+        apply_caddyfile()
+    except (RuntimeError, SystemExit) as e:
+        for p in paths:
+            if p in old:
+                _write(p, old[p], 0o640 if p in (TLS_KEY, CA_KEY) else 0o644)
+            elif os.path.exists(p):
+                os.remove(p)
+        with open(CADDYFILE, "w") as f:
+            f.write(old_cf)
+        svc("reload", "caddy")
+        sys.exit(str(e) if isinstance(e, RuntimeError) else e.code)
+    return 0
+
+
+# ------------------------------------------------------------------ eigenes Webserver-Zertifikat
+def tls_custom():
+    d = json.load(sys.stdin)
+    cert, key = d["cert"], d["key"]
+    if len(cert) > 200000 or len(key) > 50000 or "-----BEGIN CERTIFICATE-----" not in cert or "PRIVATE KEY-----" not in key:
+        sys.exit("Ungueltige Eingabe")
+    if "ENCRYPTED" in key:
+        sys.exit("Schluessel ist verschluesselt")
+    if _ossl("x509", "-noout", "-pubkey", data=cert) != _ossl("pkey", "-pubout", "-passin", "pass:", data=key):
+        sys.exit("Privater Schluessel passt nicht zum Zertifikat")
+    if not cert_names(cert):
+        sys.exit("Zertifikat enthaelt keine verwendbaren Namen")
+    os.makedirs(TLS_DIR, exist_ok=True)
+    os.chmod(TLS_DIR, 0o755); shutil.chown(TLS_DIR, "root", "caddy")
+
+    def change():
+        _write(TLS_CERT, cert, 0o644); _write(TLS_KEY, key, 0o640)
+    return _transaction([TLS_CERT, TLS_KEY], change)
+
+
+def tls_internal():
+    def change():
+        for p in (TLS_CERT, TLS_KEY):
+            if os.path.exists(p):
+                os.remove(p)
+    return _transaction([TLS_CERT, TLS_KEY], change)
+
+
+# ------------------------------------------------------------------ IPAM-CA fuer Caddy (Weboberflaeche + ACME)
+def _clean_caddy_ca(keep=None):
+    """Entfernt Daten frueherer IPAM-CAs aus Caddys Speicher (Zwischen-CA, ausgestellte Zertifikate)."""
+    for sub in ("pki/authorities", "certificates"):
+        base = os.path.join(CADDY_DATA, sub)
+        if os.path.isdir(base):
+            for n in os.listdir(base):
+                if re.fullmatch(r"ipam[0-9a-f]{8}", n) and n != keep:
+                    shutil.rmtree(os.path.join(base, n), ignore_errors=True)
+
+
+def _conf_from(d, base):
+    conf = dict(base or {})
+    if "acme" in d:
+        conf["acme"] = bool(d["acme"])
+    if "acme_hours" in d:
+        conf["acme_hours"] = max(1, min(int(d["acme_hours"]), 24 * 825))
+    return conf
+
+
+def _restart_caddy_later():
+    """Caddy verzoegert neu starten: die laufende API-Anfrage geht durch Caddy und muss erst beantwortet werden."""
+    if IN_DOCKER:
+        subprocess.Popen(["/bin/sh", "-c", "sleep 2; " + " ".join(SUPERVISORCTL) + " restart caddy"],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    subprocess.run(["/usr/bin/systemd-run", "--quiet", "--collect", "--on-active=2", "--timer-property=AccuracySec=100ms",
+                    "/usr/bin/systemctl", "restart", "caddy"], capture_output=True)
+
+
+def web_config():
+    d = json.load(sys.stdin)
+    conf = {"http_port": int(d["http_port"]), "https_port": int(d["https_port"]), "local_only": bool(d["local_only"])}
+    for p in (conf["http_port"], conf["https_port"]):
+        if not 1 <= p <= 65535:
+            sys.exit(f"Ungueltiger Port {p}")
+
+    def change():
+        _write(WEB_CONF, json.dumps(conf), 0o644)
+    return _transaction([WEB_CONF], change)
+
+
+def ca_install():
+    d = json.load(sys.stdin)
+    cert, key, cid = d["cert"], d["key"], d["id"]
+    if not re.fullmatch(r"ipam[0-9a-f]{8}", cid):
+        sys.exit("Ungueltige CA-ID")
+    if "-----BEGIN CERTIFICATE-----" not in cert or "PRIVATE KEY-----" not in key or "ENCRYPTED" in key:
+        sys.exit("Ungueltige Eingabe")
+    if _ossl("x509", "-noout", "-pubkey", data=cert) != _ossl("pkey", "-pubout", "-passin", "pass:", data=key):
+        sys.exit("Schluessel passt nicht zum CA-Zertifikat")
+    if "CA:TRUE" not in _ossl("x509", "-noout", "-ext", "basicConstraints", data=cert):
+        sys.exit("Kein CA-Zertifikat")
+    conf = _conf_from(d, {"id": cid, "name": str(d.get("name", "IPAM CA"))[:64], "acme": False, "acme_hours": 720})
+    os.makedirs(CA_DIR, exist_ok=True)
+    os.chmod(CA_DIR, 0o750); shutil.chown(CA_DIR, "root", "caddy")
+
+    def change():
+        _write(CA_CERT, cert, 0o644); _write(CA_KEY, key, 0o640); _write(CA_CONF, json.dumps(conf), 0o644)
+    r = _transaction([CA_CERT, CA_KEY, CA_CONF], change)
+    _clean_caddy_ca(keep=cid)
+    # Neustart statt Reload: leert Caddys Zertifikats-Cache im Speicher (sonst bleiben Zertifikate der alten CA aktiv)
+    _restart_caddy_later()
+    return r
+
+
+def ca_config():
+    if not os.path.exists(CA_CERT):
+        sys.exit("Keine IPAM-CA installiert")
+    conf = _conf_from(json.load(sys.stdin), _ca_conf())
+
+    def change():
+        _write(CA_CONF, json.dumps(conf), 0o644)
+    return _transaction([CA_CONF], change)
+
+
+def ca_remove():
+    def change():
+        for p in (CA_CERT, CA_KEY, CA_CONF):
+            if os.path.exists(p):
+                os.remove(p)
+    r = _transaction([CA_CERT, CA_KEY, CA_CONF], change)
+    _clean_caddy_ca()
+    _restart_caddy_later()
+    return r
+
+
+# ------------------------------------------------------------------
+def run_nft(lines, path):
+    """Schreibt die Kommandos als Datei (wird beim Laden der Firewall erneut angewendet) und fuehrt sie aus."""
+    with open(path, "w") as f:
+        f.write("# generiert durch IPAM (ipam-helper)\n" + "\n".join(lines) + "\n")
+    return run("/usr/sbin/nft", "-f", path)
+
+
+def run(*cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(r.stdout); sys.stderr.write(r.stderr)
+    return r.returncode
+
+
+ACTIONS = {"web-config": web_config, "tls-custom": tls_custom, "tls-internal": tls_internal, "ca-install": ca_install,
+           "ca-config": ca_config, "ca-remove": ca_remove}
+
+
+def main(a):
+    if not a:
+        sys.exit("usage: ipam-helper restart|enable|disable <service> | check-dnsdist | nft-extra [prefix ...] | "
+                 "nft-ports <port ...> | web-config | tls-custom | tls-internal | ca-install | ca-config | ca-remove | caddy-apply | caddy-write")
+    act = a[0]
+    if act in ("restart", "enable", "disable") and len(a) == 2 and a[1] in SERVICES:
+        if act == "restart" and a[1] == "dnsdist":
+            if run("/usr/bin/dnsdist", "--check-config", "-C", "/etc/dnsdist/dnsdist.conf"):
+                return 1
+        r = svc(act, a[1])
+        sys.stdout.write(r.stdout); sys.stderr.write(r.stderr)
+        return r.returncode
+    if act == "check-dnsdist" and len(a) == 1:
+        return run("/usr/bin/dnsdist", "--check-config", "-C", "/etc/dnsdist/dnsdist.conf")
+    if act in ("nft-extra", "nft-ports") and IN_DOCKER:
+        return 0   # im Container verwaltet der Host die Firewall
+    if act == "nft-ports":
+        ports = sorted({int(p) for p in a[1:]})
+        if not ports or any(not 1 <= p <= 65535 for p in ports):
+            sys.exit("Ungueltige Ports")
+        return run_nft(["flush set inet ipam_guard guard_ports",
+                        "add element inet ipam_guard guard_ports { %s }" % ", ".join(map(str, ports))], PORTS_FILE)
+    if act == "nft-extra":
+        v4, v6 = [], []
+        for p in a[1:]:
+            n = ipaddress.ip_network(p, strict=False)   # wirft bei ungueltiger Eingabe
+            if n.prefixlen < 8:
+                sys.exit(f"Prefix zu gross: {n}")
+            (v4 if n.version == 4 else v6).append(str(n))
+        lines = ["flush set inet ipam_guard extra4", "flush set inet ipam_guard extra6"]
+        if v4: lines.append("add element inet ipam_guard extra4 { %s }" % ", ".join(v4))
+        if v6: lines.append("add element inet ipam_guard extra6 { %s }" % ", ".join(v6))
+        return run_nft(lines, EXTRA_FILE)
+    if act in ACTIONS and len(a) == 1:
+        return ACTIONS[act]()
+    if act == "caddy-write" and len(a) == 1:   # nur schreiben (Ersteinrichtung, Caddy laeuft evtl. noch nicht)
+        with open(CADDYFILE, "w") as f:
+            f.write(caddyfile())
+        return 0
+    if act == "caddy-apply" and len(a) == 1:
+        try:
+            apply_caddyfile()
+        except RuntimeError as e:
+            sys.exit(str(e))
+        return 0
+    sys.exit("Aktion nicht erlaubt")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

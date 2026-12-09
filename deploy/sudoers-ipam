@@ -1,0 +1,1 @@
+ipam ALL=(root) NOPASSWD: /usr/local/sbin/ipam-helper

@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# Homelab IPAM: DNS, Weboberflaeche und weitere Ports nur aus internen Netzen.
+# Ersetzt nur die eigene Tabelle (kein "flush ruleset", Docker & Co. bleiben unberuehrt).
+table inet ipam_guard
+delete table inet ipam_guard
+
+table inet ipam_guard {
+  set internal4 {
+    type ipv4_addr; flags interval;
+    elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 100.64.0.0/10 }
+  }
+  set internal6 {
+    type ipv6_addr; flags interval;
+    elements = { ::1/128, fc00::/7, fe80::/10 }
+  }
+  # zusaetzliche Netze (z.B. eigenes GUA-Prefix) und Ports setzt ipam-helper aus den IPAM-Einstellungen
+  set extra4 { type ipv4_addr; flags interval; }
+  set extra6 { type ipv6_addr; flags interval; }
+  set guard_ports {
+    type inet_service;
+    elements = { 53, 80, 443, 853 }
+  }
+
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    iif "lo" accept
+    meta l4proto { tcp, udp } th dport @guard_ports jump guarded
+  }
+  chain guarded {
+    ip saddr @internal4 accept
+    ip saddr @extra4 accept
+    ip6 saddr @internal6 accept
+    ip6 saddr @extra6 accept
+    counter drop
+  }
+}

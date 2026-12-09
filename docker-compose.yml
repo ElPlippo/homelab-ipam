@@ -1,0 +1,25 @@
+# Homelab IPAM als Container.  Start: docker compose up -d --build
+# Zugangsdaten des ersten Administrators: docker compose logs ipam | grep -A3 Administrator
+services:
+  ipam:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      network: host   # Build nutzt den Resolver des Hosts (robust, auch wenn der Host sich selbst als DNS nutzt)
+    image: homelab-ipam:latest
+    container_name: homelab-ipam
+    # Host-Netz ist noetig: DHCP (Broadcasts, Raw-Sockets), DNS auf Port 53 und Kea muessen die echten Interfaces sehen.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # Ports der Weboberflaeche (nur beim allerersten Start; spaeter in der GUI unter Server-Einstellungen)
+      IPAM_HTTP_PORT: "80"
+      IPAM_HTTPS_PORT: "443"
+      # Optional festes Passwort fuer den ersten Administrator (sonst zufaellig, siehe Log):
+      # IPAM_ADMIN_PASSWORD: "..."
+    volumes:
+      - ipam-data:/data
+    stop_grace_period: 30s
+
+volumes:
+  ipam-data:

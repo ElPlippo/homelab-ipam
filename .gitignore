@@ -1,0 +1,14 @@
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+venv/
+*.bak
+*.bak-*
+*.pre-*
+.env
+*.db
+*.db-*
+*.key
+*.pem
+*.p12
