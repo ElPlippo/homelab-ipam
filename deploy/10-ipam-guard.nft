@@ -17,7 +17,7 @@ table inet ipam_guard {
   set extra4 { type ipv4_addr; flags interval; }
   set extra6 { type ipv6_addr; flags interval; }
   set guard_ports {
-    type inet_service;
+    type inet_service; flags interval;   # interval: sonst stuerzt nft bei "flush set" im selben Ladevorgang ab
     elements = { 53, 80, 443, 853 }
   }
 
