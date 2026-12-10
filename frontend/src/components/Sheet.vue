@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, onBeforeUnmount } from 'vue'
 const props = defineProps({ title: String, wide: Boolean, error: String, busy: Boolean, okLabel: { type: String, default: 'Sichern' },
-  danger: Boolean, hideOk: Boolean, cancelLabel: { type: String, default: 'Abbrechen' } })
+  danger: Boolean, hideOk: Boolean, hideCancel: Boolean, cancelLabel: { type: String, default: 'Abbrechen' } })
 const emit = defineEmits(['close', 'ok'])
 function key(e) {
   if (e.key === 'Escape') emit('close')
@@ -22,7 +22,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
       <div class="sheet-foot">
         <slot name="left" />
         <span class="grow" />
-        <button type="button" class="btn" @click="emit('close')">{{ cancelLabel }}</button>
+        <button v-if="!hideCancel" type="button" class="btn" @click="emit('close')">{{ cancelLabel }}</button>
+        <slot name="actions" />
         <button v-if="!hideOk" type="submit" class="btn" :class="danger ? 'danger filled' : 'primary'" :disabled="busy">{{ busy ? 'Bitte warten…' : okLabel }}</button>
       </div>
     </form>

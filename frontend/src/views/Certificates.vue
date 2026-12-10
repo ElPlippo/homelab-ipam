@@ -8,7 +8,7 @@ import { get, post, del, api, toast, can, lines } from '../api.js'
 const route = useRoute(), router = useRouter()
 const ca = ref(undefined), certs = ref([]), q = ref(''), filter = ref('active'), loading = ref(true)
 const form = ref(null), detail = ref(null), err = ref(''), busy = ref(false), csrInfo = ref(null)
-const revoke = ref(null), p12 = ref(null)
+const revoke = ref(null), p12 = ref(null), view = ref(null), viewText = ref(null)
 const KEY_TYPES = { ec256: 'EC P-256', ec384: 'EC P-384', rsa2048: 'RSA 2048', rsa3072: 'RSA 3072', rsa4096: 'RSA 4096' }
 const PROFILES = { server: 'Server', client: 'Client', both: 'Server + Client' }
 const STATUS = { valid: ['gültig', 'green'], expiring: ['läuft bald ab', 'orange'], expired: ['abgelaufen', ''], revoked: ['widerrufen', 'red'] }
@@ -114,7 +114,27 @@ async function downloadP12() {
     a.click(); URL.revokeObjectURL(a.href); p12.value = null
   } catch (e) { err.value = e.message } finally { busy.value = false }
 }
-function copyPem() { navigator.clipboard?.writeText(detail.value.pem); toast('Zertifikat kopiert') }
+// PEM-Anzeige: Text laden und in einem Fenster zum Kopieren/Herunterladen zeigen
+const VIEWS = { crt: 'Zertifikat', chain: 'Zertifikat + CA', key: 'Privater Schlüssel' }
+async function openView(fmt) {
+  err.value = ''
+  view.value = { fmt, title: `${VIEWS[fmt]} – ${detail.value.common_name}`, text: '' }
+  try {
+    const r = await api(`/pki/certs/${detail.value.id}/download?fmt=${fmt}`, { raw: true })
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || 'Fehler beim Laden') }
+    view.value.text = await r.text()
+  } catch (e) { err.value = e.message }
+}
+async function copyView() {
+  const t = view.value.text
+  try { await navigator.clipboard.writeText(t) }
+  catch { viewText.value?.select(); document.execCommand('copy') }   // Fallback ohne Clipboard-API
+  toast(`${VIEWS[view.value.fmt]} kopiert`)
+}
+function downloadView() {
+  const a = document.createElement('a')
+  a.href = dl(view.value.fmt); a.click()
+}
 const fmtDay = v => v ? new Date(v).toLocaleDateString('de-DE', { dateStyle: 'medium' }) : '–'
 const left = c => c.status === 'revoked' ? '' : c.days_left < 0 ? '' : c.days_left === 0 ? 'heute' : `${c.days_left} Tage`
 const dl = (fmt) => `/api/pki/certs/${detail.value.id}/download?fmt=${fmt}`
@@ -209,17 +229,19 @@ const dl = (fmt) => `/api/pki/certs/${detail.value.id}/download?fmt=${fmt}`
     </div>
 
     <template v-if="can.edit()">
-      <h3 class="sub">Download</h3>
+      <h3 class="sub">PEM anzeigen</h3>
       <div class="dl">
-        <a class="btn" :href="dl('crt')"><Icon name="download" /> Zertifikat</a>
-        <a class="btn" :href="dl('chain')"><Icon name="download" /> Zertifikat + CA</a>
-        <template v-if="detail.has_key">
-          <a class="btn" :href="dl('key')"><Icon name="download" /> Privater Schlüssel</a>
+        <button type="button" class="btn" @click="openView('crt')"><Icon name="doc" /> Zertifikat</button>
+        <button type="button" class="btn" @click="openView('chain')"><Icon name="doc" /> Zertifikat + CA</button>
+        <button v-if="detail.has_key" type="button" class="btn" @click="openView('key')"><Icon name="key" /> Privater Schlüssel</button>
+      </div>
+      <template v-if="detail.has_key">
+        <h3 class="sub">Download</h3>
+        <div class="dl">
           <a class="btn" :href="dl('bundle')"><Icon name="download" /> Alles in einer PEM</a>
           <button type="button" class="btn" @click="p12 = { password: '', legacy: false }; err = ''"><Icon name="download" /> PKCS#12 (.p12)…</button>
-        </template>
-        <button type="button" class="btn plain" @click="copyPem">PEM kopieren</button>
-      </div>
+        </div>
+      </template>
       <p class="hint" style="margin-top:6px">Die meisten Server (nginx, Apache, Proxmox, Home Assistant) erwarten „Zertifikat + CA“ und den privaten Schlüssel. Windows und macOS nehmen am einfachsten PKCS#12.</p>
     </template>
 
@@ -229,6 +251,17 @@ const dl = (fmt) => `/api/pki/certs/${detail.value.id}/download?fmt=${fmt}`
         <button type="button" class="btn danger" @click="revoke = { id: detail.id, reason: 'superseded' }; err = ''">Widerrufen…</button>
       </template>
       <button v-if="can.admin() && detail.days_left < 0" type="button" class="btn danger" :disabled="busy" @click="remove"><Icon name="trash" /> Löschen</button>
+    </template>
+  </Sheet>
+
+  <Sheet v-if="view" wide :title="view.title" ok-label="Herunterladen" hide-cancel :error="err" @close="view = null" @ok="downloadView">
+    <p v-if="view.fmt === 'key'" class="key-warn small">Privater Schlüssel: nur auf dem Zielgerät verwenden und nicht weitergeben.</p>
+    <textarea ref="viewText" class="input mono pem-view" :value="view.text" readonly spellcheck="false" @focus="$event.target.select()" />
+    <template #left>
+      <button type="button" class="btn" @click="view = null">Schließen</button>
+    </template>
+    <template #actions>
+      <button type="button" class="btn" :disabled="!view.text" @click="copyView">Kopieren</button>
     </template>
   </Sheet>
 
@@ -252,6 +285,8 @@ const dl = (fmt) => `/api/pki/certs/${detail.value.id}/download?fmt=${fmt}`
 .group .names { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 70%; white-space: normal; }
 .val { text-align: right; overflow-wrap: anywhere; max-width: 65%; }
 .fp { font-size: 11px; }
+.pem-view { width: 100%; height: 360px; font-size: 11.5px; line-height: 16px; white-space: pre; resize: vertical; }
+.key-warn { margin: 0 0 8px; color: var(--orange); }
 h3.sub { font-size: 13px; font-weight: 500; margin: 20px 0 8px; }
 .dl { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>
