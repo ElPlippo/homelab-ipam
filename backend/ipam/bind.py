@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from . import config
 from .kea import tsig_secrets
 from .models import Forwarder, Host, PublishedRR, Record, Zone
-from .util import best_zone, fqdn, get_settings, is_reverse, ptr_name, server_ips
+from .util import best_zone, fqdn, get_settings, is_reverse, ptr_name, server_ips, valid_tls_name
 
 BASE_ACL4 = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
 BASE_ACL6 = ["::1", "fc00::/7", "fe80::/10"]
@@ -55,6 +55,7 @@ def forwarder_entries(fwds: list[Forwarder]) -> list[str]:
             out.append(f"127.0.0.1 port {doh_port(f)};")
             continue
         for ip in f.servers:
+            ip = str(ipaddress.ip_address(ip))
             if f.protocol == "dot":
                 out.append(f"{ip} port {f.port or 853} tls \"fwd-{f.id}\";")
             else:
@@ -66,8 +67,11 @@ def tls_blocks(fwds: list[Forwarder]) -> str:
     out = []
     for f in fwds:
         if f.protocol == "dot":
-            rh = f'remote-hostname "{f.tls_name}"; ' if f.tls_name else ""
-            out.append(f'tls "fwd-{f.id}" {{ {rh}ca-file "{config.CA_BUNDLE}"; }};')
+            name = (f.tls_name or "").lower()
+            if name and not valid_tls_name(name):   # auch Altdaten pruefen: der Wert steht in named.conf
+                raise BindError(f"Forwarder {f.id}: ungueltiger Zertifikatsname")
+            rh = f'remote-hostname "{name}"; ' if name else ""
+            out.append(f'tls "fwd-{int(f.id)}" {{ {rh}ca-file "{config.CA_BUNDLE}"; }};')
     return "\n".join(out)
 
 

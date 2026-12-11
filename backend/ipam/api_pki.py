@@ -109,8 +109,99 @@ def norm_names(dns: list[str], ips: list[str]) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(d_out)), list(dict.fromkeys(i_out))
 
 
+# ------------------------------------------------------------------ Namensbeschraenkung (Name Constraints)
+DEFAULT_DOMAINS = ["lan", "home.arpa", "internal", "local", "fritz.box"]
+DEFAULT_NETWORKS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8",
+                    "fc00::/7", "fe80::/10"]
+
+
+def _covered(name: str, domains: list[str]) -> bool:
+    return any(name == d or name.endswith("." + d) for d in domains)
+
+
+def default_constraints(db: Session) -> tuple[list[str], list[str]]:
+    """Vorschlag: eigene Zonen, uebliche interne Endungen, private Netze und die Adressen dieses Servers."""
+    import os
+    from .models import Zone
+    from .util import is_reverse
+    zones = [z.name for z in db.query(Zone).filter(Zone.type == "primary").all() if not is_reverse(z.name)]
+    cand = DEFAULT_DOMAINS + sorted(zones, key=lambda z: z.count("."))
+    host = os.uname().nodename.lower()
+    if DNS_RE.fullmatch(host):
+        cand.append(host)
+    domains = []
+    for d in cand:
+        if not _covered(d, domains):
+            domains.append(d)
+    s = get_settings(db)
+    nets = [ipaddress.ip_network(n) for n in DEFAULT_NETWORKS]
+    for n in list(s.get("dns_allowed_extra") or []):
+        try:
+            nets.append(ipaddress.ip_network(n, strict=False))
+        except ValueError:
+            pass
+    for ip in server_ips(s, 4) + server_ips(s, 6):
+        a = ipaddress.ip_address(ip)
+        if not any(a in n for n in nets):
+            nets.append(ipaddress.ip_network(a))
+    return domains, [str(n) for n in dict.fromkeys(nets)]
+
+
+def norm_constraints(domains: list[str], networks: list[str]) -> tuple[list[str], list[str]]:
+    d_out, n_out = [], []
+    for d in domains:
+        d = d.strip().lower().strip(".")
+        if not d:
+            continue
+        if d.startswith("*") or not DNS_RE.fullmatch(d) or len(d) > 253:
+            bad(f"Ungültige Domain für die Namensbeschränkung: '{d}'")
+        d_out.append(d)
+    for n in networks:
+        n = n.strip()
+        if not n:
+            continue
+        try:
+            n_out.append(str(ipaddress.ip_network(n, strict=False)))
+        except ValueError:
+            bad(f"Ungültiges Netz für die Namensbeschränkung: '{n}'")
+    if not d_out:
+        bad("Für die Namensbeschränkung ist mindestens eine Domain erforderlich")
+    if len(d_out) + len(n_out) > 100:
+        bad("Zu viele Einträge in der Namensbeschränkung (maximal 100)")
+    return list(dict.fromkeys(d_out)), list(dict.fromkeys(n_out))
+
+
+def ca_constraints(ca_cert: x509.Certificate) -> Optional[x509.NameConstraints]:
+    try:
+        return ca_cert.extensions.get_extension_for_class(x509.NameConstraints).value
+    except x509.ExtensionNotFound:
+        return None
+
+
+def check_constraints(ca_cert: x509.Certificate, dns: list[str], ips: list[str]):
+    """Lehnt Namen ab, die ausserhalb der Namensbeschraenkung der CA liegen (Clients wuerden sie ohnehin ablehnen)."""
+    nc = ca_constraints(ca_cert)
+    if not nc:
+        return
+    perm, excl = nc.permitted_subtrees or [], nc.excluded_subtrees or []
+    p_dns = [g.value.lower().lstrip(".") for g in perm if isinstance(g, x509.DNSName)]
+    x_dns = [g.value.lower().lstrip(".") for g in excl if isinstance(g, x509.DNSName)]
+    p_ip = [g.value for g in perm if isinstance(g, x509.IPAddress)]
+    x_ip = [g.value for g in excl if isinstance(g, x509.IPAddress)]
+    for n in dns:
+        base = n[2:] if n.startswith("*.") else n
+        if (p_dns and not _covered(base, p_dns)) or _covered(base, x_dns):
+            bad(f"„{n}“ liegt außerhalb der Namensbeschränkung der CA (erlaubt: {', '.join(p_dns)})")
+    for i in ips:
+        a = ipaddress.ip_address(i)
+        ok = lambda nets: any(a.version == net.version and a in net for net in nets)
+        if (p_ip and not ok(p_ip)) or ok(x_ip):
+            bad(f"{i} liegt außerhalb der Namensbeschränkung der CA (erlaubt: {', '.join(map(str, p_ip)) or 'keine IP-Adressen'})")
+
+
 def issue(ca: PkiCa, pub, cn: str, dns: list[str], ips: list[str], profile: str, days: int) -> x509.Certificate:
     ca_cert, ca_key = load_ca(ca)
+    check_constraints(ca_cert, dns, ips)
     now = utcnow()
     not_after = min(now + timedelta(days=days), ca_cert.not_valid_after_utc)
     if not_after <= now + timedelta(hours=1):
@@ -191,7 +282,11 @@ def ca_out(ca: Optional[PkiCa], db: Session) -> Optional[dict]:
     hp = f"[{host}]" if ":" in host else host
     counts = {"total": db.query(Certificate).count(),
               "revoked": db.query(Certificate).filter(Certificate.revoked_at.isnot(None)).count()}
-    return {"name": ca.name, "organization": ca.organization, "key_type": ca.key_type,
+    nc = ca_constraints(c)
+    constraints = {"domains": [g.value for g in nc.permitted_subtrees or [] if isinstance(g, x509.DNSName)],
+                   "networks": [str(g.value) for g in nc.permitted_subtrees or [] if isinstance(g, x509.IPAddress)]} \
+        if nc else None
+    return {"name": ca.name, "organization": ca.organization, "key_type": ca.key_type, "name_constraints": constraints,
             "key_type_label": KEY_TYPES.get(ca.key_type, ca.key_type), "subject": c.subject.rfc4514_string(),
             "not_before": c.not_valid_before_utc.isoformat(), "not_after": c.not_valid_after_utc.isoformat(),
             "days_left": (c.not_valid_after_utc - utcnow()).days, "serial": format(c.serial_number, "x"),
@@ -265,6 +360,10 @@ class CaIn(BaseModel):
     default_days: int = Field(365, ge=1, le=3650)
     acme_enabled: bool = True
     acme_days: int = Field(30, ge=1, le=397)
+    # Namensbeschraenkung: Ohne sie vertrauen Geraete mit importierter CA ihr fuer *jede* Domain.
+    name_constraints: bool = True
+    permitted_domains: Optional[list[str]] = None    # None = Vorschlag aus default_constraints()
+    permitted_networks: Optional[list[str]] = None
 
 
 class CaUpdate(BaseModel):
@@ -276,7 +375,10 @@ class CaUpdate(BaseModel):
 
 @router.get("/ca")
 def ca_get(db: Session = Depends(get_db), _=Depends(reader)):
-    return {"ca": ca_out(get_ca(db), db), "defaults": {"public_host": _default_public_host(db)},
+    domains, networks = default_constraints(db)
+    return {"ca": ca_out(get_ca(db), db),
+            "defaults": {"public_host": _default_public_host(db), "permitted_domains": domains,
+                         "permitted_networks": networks},
             "key_types": KEY_TYPES, "profiles": PROFILES}
 
 
@@ -291,16 +393,29 @@ def ca_create(body: CaIn, db: Session = Depends(get_db), user: User = Depends(ad
     attrs = [x509.NameAttribute(NameOID.ORGANIZATION_NAME, body.organization.strip())] if body.organization.strip() else []
     attrs.append(x509.NameAttribute(NameOID.COMMON_NAME, body.name.strip()))
     name = x509.Name(attrs)
+    nc = None
+    if body.name_constraints:
+        dflt_d, dflt_n = default_constraints(db)
+        domains, networks = norm_constraints(dflt_d if body.permitted_domains is None else body.permitted_domains,
+                                             dflt_n if body.permitted_networks is None else body.permitted_networks)
+        nets = [ipaddress.ip_network(n) for n in networks]
+        # Ohne erlaubte Netze einer Adressfamilie waeren IP-Adressen dieser Familie unbeschraenkt -> ausschliessen
+        excluded = [x509.IPAddress(ipaddress.ip_network(n)) for n, v in (("0.0.0.0/0", 4), ("::/0", 6))
+                    if not any(x.version == v for x in nets)]
+        nc = x509.NameConstraints(permitted_subtrees=[x509.DNSName(d) for d in domains] + [x509.IPAddress(n) for n in nets],
+                                  excluded_subtrees=excluded or None)
     now = utcnow()
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+    builder = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(new_serial()).not_valid_before(now - timedelta(minutes=5))
             .not_valid_after(now + timedelta(days=365 * body.years + body.years // 4))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
             .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
                                          data_encipherment=False, key_agreement=False, key_cert_sign=True,
                                          crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
-            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-            .sign(key, _hash_for(key)))
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False))
+    if nc:
+        builder = builder.add_extension(nc, critical=True)
+    cert = builder.sign(key, _hash_for(key))
     ca = PkiCa(caddy_id="ipam" + secrets.token_hex(4), name=body.name.strip(), organization=body.organization.strip(),
                key_type=body.key_type, cert_pem=pem(cert), key_pem=pem(key), base_url=f"http://{host}",
                default_days=body.default_days, acme_enabled=body.acme_enabled, acme_days=body.acme_days)

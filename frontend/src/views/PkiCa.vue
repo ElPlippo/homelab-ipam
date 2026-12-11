@@ -18,11 +18,16 @@ const ca = computed(() => data.value?.ca)
 function openSetup() {
   err.value = ''
   setup.value = { name: 'Homelab Root CA', organization: '', key_type: 'ec384', years: 10,
-    public_host: data.value.defaults.public_host || location.hostname, default_days: 365, acme_enabled: true, acme_days: 30 }
+    public_host: data.value.defaults.public_host || location.hostname, default_days: 365, acme_enabled: true, acme_days: 30,
+    name_constraints: true, domains: (data.value.defaults.permitted_domains || []).join('\n'),
+    networks: (data.value.defaults.permitted_networks || []).join('\n') }
 }
+const lines = t => t.split(/[\s,]+/).map(x => x.trim()).filter(Boolean)
 async function create() {
   err.value = ''; busy.value = true
-  try { done.value = await post('/pki/ca', setup.value); setup.value = null; load() }
+  const { domains, networks, ...body } = setup.value
+  if (body.name_constraints) Object.assign(body, { permitted_domains: lines(domains), permitted_networks: lines(networks) })
+  try { done.value = await post('/pki/ca', body); setup.value = null; load() }
   catch (e) { err.value = e.message } finally { busy.value = false }
 }
 const dirty = computed(() => ca.value && edit.value && Object.keys(edit.value).some(k => edit.value[k] !== ca.value[k]))
@@ -69,6 +74,9 @@ const certbot = computed(() => ca.value && `certbot certonly --standalone \\\n  
         <div class="group-row"><div class="label">Gültig</div><span class="small">{{ fmtDay(ca.not_before) }} – {{ fmtDay(ca.not_after) }}</span>
           <span class="badge" :class="ca.days_left < 180 ? 'orange' : 'green'">noch {{ Math.floor(ca.days_left / 365) > 0 ? Math.floor(ca.days_left / 365) + ' Jahre' : ca.days_left + ' Tage' }}</span></div>
         <div class="group-row"><div class="label">Schlüssel</div><span class="small">{{ ca.key_type_label }}</span></div>
+        <div class="group-row"><div class="label">Namensbeschränkung<small>Namen, für die Geräte der CA vertrauen</small></div>
+          <span v-if="ca.name_constraints" class="small mono">{{ [...ca.name_constraints.domains, ...ca.name_constraints.networks].join(', ') }}</span>
+          <span v-else class="badge orange">keine – gilt für jede Domain</span></div>
         <div class="group-row"><div class="label">SHA-256<small>zum Abgleich beim Import auf Geräten</small></div><span class="mono val fp">{{ ca.fingerprint }}</span></div>
         <div class="group-row"><div class="label">Ausgestellte Zertifikate</div>
           <router-link to="/pki/certs" class="small">{{ ca.counts.total }} Zertifikat{{ ca.counts.total === 1 ? '' : 'e' }}{{ ca.counts.revoked ? `, ${ca.counts.revoked} widerrufen` : '' }}</router-link></div>
@@ -123,8 +131,16 @@ const certbot = computed(() => ca.value && `certbot certonly --standalone \\\n  
     <div class="group" style="margin-top:16px">
       <div class="group-row"><div class="label">ACME-Server aktivieren</div><Toggle v-model="setup.acme_enabled" /></div>
       <div v-if="setup.acme_enabled" class="group-row"><div class="label">Laufzeit per ACME (Tage)</div><input class="input" type="number" min="1" max="397" v-model.number="setup.acme_days" style="width:100px"></div>
+      <div class="group-row"><div class="label">Namensbeschränkung<small>empfohlen: Geräte vertrauen der CA nur für diese Namen</small></div><Toggle v-model="setup.name_constraints" /></div>
     </div>
-    <div class="info-box" style="margin-top:16px">Der Schlüssel der Root-CA wird unverschlüsselt auf diesem Server gespeichert und ist in den IPAM-Backups enthalten. Behandle Backups entsprechend vertraulich. Nach dem Erstellen stellt Caddy die Zertifikate der Weboberfläche mit der neuen CA aus. Importiere deshalb das neue Root-Zertifikat auf deinen Geräten.</div>
+    <div v-if="setup.name_constraints" class="grid2" style="margin-top:16px">
+      <label class="field"><span>Erlaubte Domains <span class="faint">(inkl. Subdomains, eine pro Zeile)</span></span>
+        <textarea class="input mono" v-model="setup.domains" rows="6" spellcheck="false"></textarea></label>
+      <label class="field"><span>Erlaubte IP-Netze <span class="faint">(eine pro Zeile)</span></span>
+        <textarea class="input mono" v-model="setup.networks" rows="6" spellcheck="false"></textarea></label>
+    </div>
+    <div v-else class="error-box" style="margin-top:16px">Ohne Namensbeschränkung kann die CA Zertifikate für <b>jede</b> Domain ausstellen, auch für fremde wie Banken. Wer Bearbeiter-Rechte oder den CA-Schlüssel hat, könnte damit verschlüsselten Verkehr aller Geräte mitlesen, die die CA importiert haben.</div>
+    <div class="info-box" style="margin-top:16px">Der Schlüssel der Root-CA wird unverschlüsselt auf diesem Server gespeichert und ist in den IPAM-Backups enthalten. Behandle Backups entsprechend vertraulich. Die Namensbeschränkung lässt sich nachträglich nicht ändern – dafür muss die CA neu erstellt werden. Nach dem Erstellen stellt Caddy die Zertifikate der Weboberfläche mit der neuen CA aus. Importiere deshalb das neue Root-Zertifikat auf deinen Geräten.</div>
   </Sheet>
 
   <Sheet v-if="done" title="Zertifizierungsstelle erstellt" hide-ok cancel-label="Fertig" @close="done = null">

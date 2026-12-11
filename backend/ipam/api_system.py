@@ -101,8 +101,10 @@ def change_password(body: PasswordIn, db: Session = Depends(get_db), user: User 
 @router.post("/auth/totp/setup")
 def totp_setup(db: Session = Depends(get_db), user: User = Depends(current_user)):
     u = db.get(User, user.id)
+    if u.totp_enabled:
+        # sonst liesse sich die aktive Zwei-Faktor-Anmeldung ohne Code abschalten (siehe /auth/totp/disable)
+        bad("Die Zwei-Faktor-Anmeldung ist bereits aktiv. Zum Neueinrichten zuerst mit einem Code deaktivieren.", 409)
     u.totp_secret = pyotp.random_base32()
-    u.totp_enabled = False
     db.commit()
     uri = pyotp.TOTP(u.totp_secret).provisioning_uri(name=u.username, issuer_name="Homelab IPAM")
     img = qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, box_size=8)

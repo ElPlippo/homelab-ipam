@@ -144,6 +144,24 @@ def best_zone(name: str, zones: Iterable[str]) -> Optional[str]:
     return best
 
 
+HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$")
+# RFC-3986-Pfadzeichen ohne " und \ (die Werte landen in Lua- und BIND-Strings)
+DOH_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,254}$")
+
+
+def valid_tls_name(s: str) -> bool:
+    """Zertifikatsname eines DoT/DoH-Forwarders: Hostname oder IP-Adresse."""
+    try:
+        ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return bool(HOSTNAME_RE.match(s))
+
+
+def valid_doh_path(s: str) -> bool:
+    return bool(DOH_PATH_RE.match(s))
+
+
 def validate_domain(d: str) -> Optional[str]:
     d = d.strip().lower().rstrip(".")
     if d.startswith("*."):

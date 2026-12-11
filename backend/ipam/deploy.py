@@ -4,9 +4,11 @@ Jede Aenderung im Frontend ruft trigger() auf; der Deploy laeuft entprellt im Hi
 """
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -15,7 +17,7 @@ from datetime import datetime, timezone
 from . import bind, config, kea
 from .db import session_scope
 from .models import Forwarder, Zone
-from .util import get_setting, get_settings, set_setting
+from .util import get_setting, get_settings, set_setting, valid_doh_path, valid_tls_name
 
 log = logging.getLogger("ipam.deploy")
 _lock = threading.Lock()
@@ -42,18 +44,27 @@ def helper(*args: str, stdin: str | None = None) -> str:
 
 
 def build_dnsdist(db) -> str:
+    """Erzeugt Lua-Code. Alle Werte werden hier noch einmal geprueft (auch Altdaten aus der Datenbank):
+    die Datei wird von dnsdist ausgefuehrt, ein eingeschleuster Wert waere Codeausfuehrung."""
     lines = ["-- generiert durch IPAM - nicht manuell bearbeiten",
              f'setLocal("127.0.0.1:{config.DNSDIST_BASE_PORT}")']
     for f in db.query(Forwarder).filter(Forwarder.protocol == "doh").order_by(Forwarder.id).all():
-        port = config.DNSDIST_BASE_PORT + f.id
-        pool = f"fwd{f.id}"
-        lines.append(f"-- {f.name}")
+        port = config.DNSDIST_BASE_PORT + int(f.id)
+        pool = f"fwd{int(f.id)}"
+        fport = int(f.port or 443)
+        doh_path = f.doh_path or "/dns-query"
+        if not valid_doh_path(doh_path):
+            raise ValueError(f"Forwarder {f.id}: ungueltiger DoH-Pfad")
+        lines.append("-- " + re.sub(r"[\x00-\x1f\x7f]", " ", f.name or ""))
         lines.append(f'addLocal("127.0.0.1:{port}")')
         for ip in f.servers:
-            addr = f"[{ip}]:{f.port or 443}" if ":" in ip else f"{ip}:{f.port or 443}"
-            sni = f.tls_name or ip
+            ip = str(ipaddress.ip_address(ip))
+            addr = f"[{ip}]:{fport}" if ":" in ip else f"{ip}:{fport}"
+            sni = (f.tls_name or ip).lower()
+            if not valid_tls_name(sni):
+                raise ValueError(f"Forwarder {f.id}: ungueltiger Zertifikatsname")
             lines.append(
-                f'newServer({{address="{addr}", tls="openssl", subjectName="{sni}", dohPath="{f.doh_path or "/dns-query"}", '
+                f'newServer({{address="{addr}", tls="openssl", subjectName="{sni}", dohPath="{doh_path}", '
                 f'validateCertificates=true, pool="{pool}", name="{pool}-{ip}"}})')
         lines.append(f'addAction(DSTPortRule({port}), PoolAction("{pool}"))')
     lines.append('setServFailWhenNoServer(true)')

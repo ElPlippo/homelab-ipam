@@ -314,9 +314,16 @@ def run_nft(lines, path):
 
 
 def run(*cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd="/")
     sys.stdout.write(r.stdout); sys.stderr.write(r.stderr)
     return r.returncode
+
+
+def check_dnsdist():
+    """Prueft die dnsdist-Konfiguration als Benutzer _dnsdist, nie als root: --check-config fuehrt die
+    Lua-Konfiguration aus, und /etc/dnsdist/ipam/ ist fuer den (unprivilegierten) Benutzer ipam schreibbar."""
+    return run("/usr/sbin/runuser", "-u", "_dnsdist", "--", "/usr/bin/dnsdist", "--check-config",
+               "-C", "/etc/dnsdist/dnsdist.conf")
 
 
 ACTIONS = {"web-config": web_config, "tls-custom": tls_custom, "tls-internal": tls_internal, "ca-install": ca_install,
@@ -330,13 +337,13 @@ def main(a):
     act = a[0]
     if act in ("restart", "enable", "disable") and len(a) == 2 and a[1] in SERVICES:
         if act == "restart" and a[1] == "dnsdist":
-            if run("/usr/bin/dnsdist", "--check-config", "-C", "/etc/dnsdist/dnsdist.conf"):
+            if check_dnsdist():
                 return 1
         r = svc(act, a[1])
         sys.stdout.write(r.stdout); sys.stderr.write(r.stderr)
         return r.returncode
     if act == "check-dnsdist" and len(a) == 1:
-        return run("/usr/bin/dnsdist", "--check-config", "-C", "/etc/dnsdist/dnsdist.conf")
+        return check_dnsdist()
     if act in ("nft-extra", "nft-ports") and IN_DOCKER:
         return 0   # im Container verwaltet der Host die Firewall
     if act == "nft-ports":

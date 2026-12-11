@@ -1,5 +1,6 @@
 """REST-API: DNS-Zonen, Records, Forwarder, Aufloesung, Blocklisten, Statistik."""
 import ipaddress
+import re
 import time
 from typing import Optional
 
@@ -21,7 +22,8 @@ from .auth import admin, editor, reader
 from .db import get_db
 from .models import Forwarder, Host, Network, PublishedRR, QueryLog, Record, RpzHit, RpzList, RpzRule, Zone
 from .rpz import PRESETS, refresh_list
-from .util import bad, fqdn, get_settings, is_reverse, norm_label, norm_zone, set_setting, validate_domain
+from .util import (bad, fqdn, get_settings, is_reverse, norm_label, norm_zone, set_setting, valid_doh_path,
+                   valid_tls_name, validate_domain)
 
 router = APIRouter(prefix="/api/dns")
 RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "TXT", "SRV", "PTR", "NS", "CAA", "SSHFP", "TLSA", "HTTPS", "SVCB",
@@ -277,10 +279,15 @@ def _validate_fwd(body: ForwarderIn):
             servers.append(str(ipaddress.ip_address(s.strip())))
         except ValueError:
             bad(f"'{s}' ist keine IP-Adresse (Forwarder werden per IP angegeben, der Name fuer TLS separat)")
-    if body.protocol in ("dot", "doh") and not body.tls_name.strip():
+    if re.search(r"[\x00-\x1f\x7f]", body.name) or not body.name.strip():
+        bad("Der Name darf keine Steuerzeichen enthalten")
+    tls_name = body.tls_name.strip().lower()
+    if body.protocol in ("dot", "doh") and not tls_name:
         bad("Fuer DoT/DoH wird der Zertifikatsname (z.B. dns.quad9.net) benoetigt")
-    if body.protocol == "doh" and not body.doh_path.startswith("/"):
-        bad("Der DoH-Pfad muss mit / beginnen")
+    if tls_name and not valid_tls_name(tls_name):
+        bad(f"'{body.tls_name}' ist kein gueltiger Hostname und keine IP-Adresse")
+    if body.protocol == "doh" and not valid_doh_path(body.doh_path):
+        bad("Der DoH-Pfad muss mit / beginnen und darf nur URL-Pfadzeichen enthalten")
     return servers
 
 
@@ -298,7 +305,7 @@ def list_forwarders(db: Session = Depends(get_db), _=Depends(reader)):
 @router.post("/forwarders")
 def create_forwarder(body: ForwarderIn, db: Session = Depends(get_db), _=Depends(editor)):
     servers = _validate_fwd(body)
-    f = Forwarder(**(body.model_dump() | {"servers": servers, "tls_name": body.tls_name.strip()}))
+    f = Forwarder(**(body.model_dump() | {"servers": servers, "tls_name": body.tls_name.strip().lower()}))
     db.add(f)
     db.commit()
     deploy.trigger()
@@ -309,7 +316,7 @@ def create_forwarder(body: ForwarderIn, db: Session = Depends(get_db), _=Depends
 def update_forwarder(fid: int, body: ForwarderIn, db: Session = Depends(get_db), _=Depends(editor)):
     f = db.get(Forwarder, fid) or bad("Forwarder nicht gefunden", 404)
     servers = _validate_fwd(body)
-    for k, v in (body.model_dump() | {"servers": servers, "tls_name": body.tls_name.strip()}).items():
+    for k, v in (body.model_dump() | {"servers": servers, "tls_name": body.tls_name.strip().lower()}).items():
         setattr(f, k, v)
     db.commit()
     deploy.trigger()
