@@ -149,3 +149,14 @@ sudo -u ipam env PYTHONPATH=/opt/ipam/backend /opt/ipam/venv/bin/python -m ipam.
 * Das IPAM ist für das **interne Netz** gedacht. Weboberfläche und DNS nie direkt ins Internet freigeben.
 * Backups enthalten die Datenbank inklusive TSIG-Schlüssel und (falls eingerichtet) des Root-CA-Schlüssels:
   vertraulich behandeln.
+
+## Lizenz
+
+[PolyForm Noncommercial 1.0.0](LICENSE): Nutzung, Änderung und Weitergabe sind für **nicht-kommerzielle
+Zwecke** erlaubt, also privat, im eigenen Homelab, zum Lernen und Experimentieren sowie durch gemeinnützige
+Organisationen, Bildungs- und öffentliche Einrichtungen. **Kommerzielle Nutzung ist nicht gestattet.**
+Bei einer Weitergabe müssen der Lizenztext und die Zeile `Required Notice:` aus der Datei `LICENSE`
+mitgegeben werden.
+
+Die eingebundenen Dienste (BIND, Kea, dnsdist, Caddy) und Bibliotheken stehen unter ihren eigenen Lizenzen
+und werden erst bei der Installation aus den jeweiligen Quellen bezogen.
