@@ -289,3 +289,28 @@ class Certificate(Base):
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     host: Mapped[Optional[Host]] = relationship()
+
+
+class LeCertificate(Base):
+    """Zertifikat von Let's Encrypt. Bei der Verlaengerung wird dieselbe Zeile aktualisiert."""
+    __tablename__ = "le_certificates"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    names: Mapped[list] = mapped_column(JSON)
+    env: Mapped[str] = mapped_column(String(16))                        # production | staging
+    key_type: Mapped[str] = mapped_column(String(16), default="ec256")
+    description: Mapped[str] = mapped_column(Text, default="")
+    auto_renew: Mapped[bool] = mapped_column(Boolean, default=True)
+    use_web: Mapped[bool] = mapped_column(Boolean, default=False)       # wird von der Weboberflaeche verwendet
+    running: Mapped[bool] = mapped_column(Boolean, default=False)
+    step: Mapped[str] = mapped_column(String(255), default="")
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    fail_count: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    chain_pem: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # Serverzertifikat + Zwischenzertifikate
+    key_pem: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    not_before: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    not_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoke_reason: Mapped[str] = mapped_column(String(32), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

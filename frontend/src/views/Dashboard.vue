@@ -20,6 +20,8 @@ const compName = { firewall: 'Firewall', dnsdist: 'DoH-Proxy', bind: 'BIND-Konfi
 <template>
   <div class="toolbar"><div><div class="title">Übersicht</div><div class="subtitle">Zustand des DDI-Systems</div></div></div>
   <div class="content">
+    <router-link v-if="state.status?.le_errors?.length" to="/pki/certs" class="error-box" style="display:block;margin-bottom:14px;text-decoration:none">
+      Let's Encrypt: {{ state.status.le_errors.map(e => e.name).join(', ') }} konnte nicht ausgestellt oder verlängert werden. Details unter Zertifikate.</router-link>
     <div class="grid4">
       <router-link to="/ipam" class="card" style="color:inherit;text-decoration:none"><div class="lbl">Netze</div><div class="big">{{ c.networks ?? '–' }}</div><div class="faint small">{{ c.blocks ?? 0 }} Blöcke</div></router-link>
       <router-link to="/hosts" class="card" style="color:inherit;text-decoration:none"><div class="lbl">Hosts</div><div class="big">{{ c.hosts ?? '–' }}</div><div class="faint small">{{ c.addresses ?? 0 }} Adressen</div></router-link>

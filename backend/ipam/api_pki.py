@@ -683,24 +683,28 @@ def cert_download(cid: int, fmt: str = "crt", db: Session = Depends(get_db), _=D
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
-@router.post("/certs/{cid}/p12")
-def cert_p12(cid: int, body: P12In, db: Session = Depends(get_db), _=Depends(editor)):
-    c = db.get(Certificate, cid) or bad("Zertifikat nicht gefunden", 404)
-    if not c.key_pem:
-        bad("Für dieses Zertifikat liegt kein Schlüssel im IPAM (aus CSR erstellt)")
-    ca = need_ca(db)
-    key = serialization.load_pem_private_key(c.key_pem.encode(), None)
-    cert = x509.load_pem_x509_certificate(c.cert_pem.encode())
-    ca_cert = x509.load_pem_x509_certificate(ca.cert_pem.encode())
+def p12_response(cn: str, fname: str, key_pem: str, cert_pem: str, ca_pems: list[str], body: P12In) -> Response:
+    key = serialization.load_pem_private_key(key_pem.encode(), None)
+    cert = x509.load_pem_x509_certificate(cert_pem.encode())
+    cas = [x509.load_pem_x509_certificate(p.encode()) for p in ca_pems]
     pw = body.password.encode()
     if body.legacy:
         enc = (serialization.PrivateFormat.PKCS12.encryption_builder().kdf_rounds(50000)
                .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC).hmac_hash(hashes.SHA1()).build(pw))
     else:
         enc = serialization.BestAvailableEncryption(pw)
-    data = pkcs12.serialize_key_and_certificates(c.common_name.encode()[:64], key, cert, [ca_cert], enc)
+    data = pkcs12.serialize_key_and_certificates(cn.encode()[:64], key, cert, cas, enc)
     return Response(data, media_type="application/x-pkcs12",
-                    headers={"Content-Disposition": f'attachment; filename="{_fname(c)}.p12"', "Cache-Control": "no-store"})
+                    headers={"Content-Disposition": f'attachment; filename="{fname}.p12"', "Cache-Control": "no-store"})
+
+
+@router.post("/certs/{cid}/p12")
+def cert_p12(cid: int, body: P12In, db: Session = Depends(get_db), _=Depends(editor)):
+    c = db.get(Certificate, cid) or bad("Zertifikat nicht gefunden", 404)
+    if not c.key_pem:
+        bad("Für dieses Zertifikat liegt kein Schlüssel im IPAM (aus CSR erstellt)")
+    ca = need_ca(db)
+    return p12_response(c.common_name, _fname(c), c.key_pem, c.cert_pem, [ca.cert_pem], body)
 
 
 # ------------------------------------------------------------------ oeffentlich (HTTP, ohne Anmeldung)

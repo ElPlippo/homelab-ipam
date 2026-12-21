@@ -12,6 +12,8 @@ dnsdist und Caddy, prüft sie und rollt sie automatisch aus. Die Oberfläche ist
   Blocklisten (RPZ), Statistik
 * **DHCP (Kea 3.2):** DHCPv4/v6, Bereiche, Reservierungen, Relays, DDNS, Lease-Übersicht
 * **PKI:** eigene Root-CA, Zertifikate ausstellen/erneuern/widerrufen, CRL, ACME-Server (certbot, Traefik …)
+* **Let's Encrypt:** öffentliche Zertifikate inklusive Wildcards per DNS-Challenge, automatische Verlängerung
+  (DNS-Anbieter derzeit: Domain Offensive / do.de)
 * **System:** Benutzer mit Rollen und 2FA (TOTP), API-Tokens, REST-API (`/api/docs`), tägliche Backups
 
 ## Voraussetzungen
@@ -80,6 +82,8 @@ docker compose logs ipam | grep -A3 Administrator     # Zugangsdaten des ersten 
    **ausschalten**. Zwei DHCP-Server im selben Netz führen zu Problemen.
 9. Optional unter *PKI › Zertifizierungsstelle* eine eigene Root-CA anlegen: Weboberfläche, eigene
    Zertifikate und ACME laufen dann über diese CA.
+10. Optional dort auch *Let's Encrypt* einrichten (API-Token des DNS-Anbieters). Zuerst in der Umgebung „Test“
+    bestellen, danach auf „Produktiv“ umstellen.
 
 **Hinter einem Reverse-Proxy** (z. B. Nginx Proxy Manager auf 80/443): unter *Server-Einstellungen ›
 Weboberfläche & Firewall* andere Ports wählen und „Nur lokal erreichbar" aktivieren; Proxy-Ports können

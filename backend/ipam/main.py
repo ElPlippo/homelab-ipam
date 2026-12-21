@@ -12,6 +12,7 @@ from . import config, deploy, tasks
 from .api_dhcp import router as dhcp_router
 from .api_dns import router as dns_router
 from .api_ipam import router as ipam_router
+from .api_le import renew_loop, reset_running, router as le_router
 from .api_pki import public as pki_public, router as pki_router
 from .api_system import router as system_router
 from .db import init_db
@@ -53,8 +54,9 @@ def first_run_defaults():
 async def lifespan(app: FastAPI):
     init_db()
     first_run_defaults()
+    reset_running()
     bg = [asyncio.create_task(c()) for c in (deploy.worker, tasks.querylog_loop, tasks.discovery_loop,
-                                             tasks.rpz_loop, tasks.backup_loop)]
+                                             tasks.rpz_loop, tasks.backup_loop, renew_loop)]
     yield
     for t in bg:
         t.cancel()
@@ -63,7 +65,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Homelab IPAM", version="1.0.0", lifespan=lifespan,
               docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
               description="REST-API des Homelab-DDI. Authentifizierung per `Authorization: Bearer <token>`.")
-for r in (ipam_router, dns_router, dhcp_router, system_router, pki_router, pki_public):
+for r in (ipam_router, dns_router, dhcp_router, system_router, le_router, pki_router, pki_public):
     app.include_router(r)
 
 

@@ -24,7 +24,7 @@ from . import config, deploy, kea, tls
 from .auth import (COOKIE, ROLES, admin, create_session, current_user, editor, hash_password, new_api_token, reader,
                    sha, verify_password)
 from .db import engine, get_db
-from .models import (ApiToken, Block, DhcpRange, Forwarder, Host, HostAddress, Network, Record, Reservation, RpzList,
+from .models import (ApiToken, Block, DhcpRange, Forwarder, Host, HostAddress, LeCertificate, Network, Record, Reservation, RpzList,
                      RpzRule, Setting, User, Vlan, WebSession, Zone)
 from .util import bad, fqdn, get_settings, norm_label, parse_ip, parse_net, set_setting
 
@@ -387,7 +387,9 @@ def system_status(db: Session = Depends(get_db), _=Depends(reader)):
         counts["leases6"] = len([l for l in kea.leases(6) if l.get("state", 0) == 0])
     except Exception:
         counts["leases6"] = None
-    return {"services": services, "deploy": deploy.STATUS, "counts": counts,
+    le_errors = [{"name": c.names[0], "error": c.last_error} for c in
+                 db.query(LeCertificate).filter(LeCertificate.last_error != "").all()]
+    return {"services": services, "deploy": deploy.STATUS, "counts": counts, "le_errors": le_errors,
             "hostname": os.uname().nodename, "server_time": datetime.now(timezone.utc).isoformat()}
 
 
@@ -655,10 +657,17 @@ class TlsIn(BaseModel):
     dry_run: bool = False
 
 
+def _le_web_off(db: Session):
+    """Zertifikat manuell ersetzt oder entfernt: Let's Encrypt darf es bei der Verlaengerung nicht ueberschreiben."""
+    db.query(LeCertificate).filter(LeCertificate.use_web.is_(True)).update({"use_web": False})
+    db.commit()
+
+
 def _tls_state(db: Session) -> dict:
     from .api_pki import get_ca
     ca = get_ca(db)
     st = tls.current()
+    st["letsencrypt"] = db.query(LeCertificate).filter(LeCertificate.use_web.is_(True)).count() > 0
     st["issuer"] = {"kind": "ipam", "name": ca.name} if ca else {"kind": "local", "name": "Homelab IPAM CA"}
     st["ca_available"] = bool(ca) or st.get("ca_available", False)
     return st
@@ -678,6 +687,7 @@ def tls_set(body: TlsIn, db: Session = Depends(get_db), _=Depends(admin)):
         deploy.helper("tls-custom", stdin=json.dumps({"cert": chain, "key": key}))
     except RuntimeError as e:
         bad(str(e))
+    _le_web_off(db)
     return _tls_state(db) | {"check": info}
 
 
@@ -687,6 +697,7 @@ def tls_reset(db: Session = Depends(get_db), _=Depends(admin)):
         deploy.helper("tls-internal")
     except RuntimeError as e:
         bad(str(e))
+    _le_web_off(db)
     return _tls_state(db)
 
 

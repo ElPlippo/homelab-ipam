@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import Icon from '../components/Icon.vue'
 import Sheet from '../components/Sheet.vue'
 import Toggle from '../components/Toggle.vue'
+import LetsEncrypt from '../components/LetsEncrypt.vue'
 import { get, post, put, del, toast, can, fmtDate } from '../api.js'
 
 const data = ref(null), busy = ref(false), err = ref(''), setup = ref(null), edit = ref(null), delStep = ref(null), done = ref(null)
@@ -47,7 +48,7 @@ const certbot = computed(() => ca.value && `certbot certonly --standalone \\\n  
 </script>
 <template>
   <div class="toolbar">
-    <div><div class="title">Zertifizierungsstelle</div><div class="subtitle">Root-CA des IPAM für Weboberfläche, Zertifikate und ACME</div></div>
+    <div><div class="title">Zertifizierungsstelle</div><div class="subtitle">Eigene Root-CA, ACME und Let's Encrypt</div></div>
     <span class="grow" />
     <template v-if="ca">
       <a class="btn" href="/api/pki/ca/download?fmt=pem"><Icon name="download" /> Root-Zertifikat (.crt)</a>
@@ -66,7 +67,9 @@ const certbot = computed(() => ca.value && `certbot certonly --standalone \\\n  
       <p v-else class="hint">Nur Administratoren können eine Zertifizierungsstelle einrichten.</p>
     </div>
 
-    <template v-else>
+    <LetsEncrypt v-if="!ca" />
+
+    <template v-if="ca">
       <h2 style="margin-top:0">Root-CA</h2>
       <div class="group">
         <div class="group-row"><div class="label">Name</div><b>{{ ca.name }}</b></div>
@@ -106,6 +109,8 @@ const certbot = computed(() => ca.value && `certbot certonly --standalone \\\n  
         <p>Beispiel certbot:</p>
         <pre class="mono">{{ certbot }}</pre>
       </div>
+
+      <LetsEncrypt />
 
       <template v-if="can.admin()">
         <h2>Gefahrenzone</h2>

@@ -71,8 +71,9 @@ const okLabel = computed(() => check.value ? 'Installieren' : 'Prüfen')
     </div>
     <div class="group">
       <div class="group-row">
-        <div class="label"><b>{{ cur.mode === 'custom' ? 'Eigenes Zertifikat' : cur.issuer?.kind === 'ipam' ? 'IPAM-CA' : 'Lokale CA' }}</b>
-          <small v-if="cur.mode === 'custom'">Für die unten genannten Namen wird dieses Zertifikat ausgeliefert. Alle anderen Namen und Adressen erhalten weiterhin automatisch eins {{ caName }}.</small>
+        <div class="label"><b>{{ cur.letsencrypt ? 'Let\'s Encrypt' : cur.mode === 'custom' ? 'Eigenes Zertifikat' : cur.issuer?.kind === 'ipam' ? 'IPAM-CA' : 'Lokale CA' }}</b>
+          <small v-if="cur.letsencrypt">Wird unter PKI › Zertifikate verwaltet und bei jeder Verlängerung automatisch übernommen. Alle Namen und Adressen, die nicht unten stehen, erhalten weiterhin eins {{ caName }}.</small>
+          <small v-else-if="cur.mode === 'custom'">Für die unten genannten Namen wird dieses Zertifikat ausgeliefert. Alle anderen Namen und Adressen erhalten weiterhin automatisch eins {{ caName }}.</small>
           <small v-else-if="cur.issuer?.kind === 'ipam'">Caddy stellt für jeden Namen und jede Adresse dieses Servers automatisch ein Zertifikat {{ caName }} aus (verwaltet unter PKI › Zertifizierungsstelle).</small>
           <small v-else>Caddy stellt für jeden Namen und jede Adresse dieses Servers automatisch ein Zertifikat der lokalen „Homelab IPAM CA“ aus. Damit der Browser nicht warnt, muss das CA-Zertifikat auf den Geräten importiert sein.</small></div>
         <a v-if="cur.ca_available" class="btn" href="/api/ca.crt"><Icon name="download" /> CA-Zertifikat</a>
