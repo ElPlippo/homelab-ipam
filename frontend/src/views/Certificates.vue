@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue'
 import Sheet from '../components/Sheet.vue'
 import Toggle from '../components/Toggle.vue'
 import Confirm from '../components/Confirm.vue'
-import { get, post, put, del, api, toast, can, lines } from '../api.js'
+import { get, post, put, del, api, toast, can, lines, fmtDate } from '../api.js'
 
 const route = useRoute(), router = useRouter()
 const ca = ref(undefined), le = ref(null), leDel = ref(false), certs = ref([]), q = ref(''), filter = ref('active'), loading = ref(true)
@@ -123,6 +123,11 @@ async function leSet(field, value) {
     toast('Gespeichert', field === 'use_web' ? 'Die Weboberfläche verwendet das neue Zertifikat, sobald die Seite neu geladen wird' : ''); load() }
   catch (e) { err.value = e.message; detail.value = { ...detail.value } } finally { busy.value = false }
 }
+async function exportAgain() {
+  err.value = ''; busy.value = true
+  try { detail.value = { ...detail.value, ...await post(`${base(detail.value)}/export`), serial: detail.value.serial }; load() }
+  catch (e) { err.value = e.message } finally { busy.value = false }
+}
 async function remove() {
   busy.value = true
   try { await del(base(detail.value)); leDel.value = false; detail.value = null; toast('Gelöscht'); load() }
@@ -197,7 +202,7 @@ const dl = (fmt) => `/api${base(detail.value)}/download?fmt=${fmt}`
               <td class="mono small muted names">{{ [...c.dns_names.filter(n => n !== c.common_name), ...c.ip_addresses.filter(n => n !== c.common_name)].join(', ') }}</td>
               <td class="small">{{ c.le ? (c.env === 'staging' ? 'Let\'s Encrypt (Test)' : 'Let\'s Encrypt') : PROFILES[c.profile] }}<span class="faint"> · {{ c.source === 'csr' ? 'CSR' : c.key_type_label }}</span></td>
               <td class="small nowrap">{{ fmtDay(c.not_after) }} <span class="faint">{{ left(c) }}</span></td>
-              <td><span class="badge" :class="STATUS[c.status][1]">{{ STATUS[c.status][0] }}</span><div v-if="c.running" class="faint small">{{ c.step }}</div><div v-else-if="c.last_error && c.not_after" class="small" style="color:var(--red)">Verlängerung fehlgeschlagen</div></td>
+              <td><span class="badge" :class="STATUS[c.status][1]">{{ STATUS[c.status][0] }}</span><div v-if="c.running" class="faint small">{{ c.step }}</div><div v-else-if="c.last_error && c.not_after" class="small" style="color:var(--red)">Verlängerung fehlgeschlagen</div><div v-else-if="c.le && !c.export_ok" class="small" style="color:var(--red)">Übergabe fehlgeschlagen</div></td>
               <td class="small muted">{{ c.host || '' }}</td>
             </tr>
             <tr v-if="!list.length && !loading"><td colspan="6" class="empty"><Icon name="lock" />
@@ -267,6 +272,17 @@ const dl = (fmt) => `/api${base(detail.value)}/download?fmt=${fmt}`
           <Toggle :model-value="detail.auto_renew" :disabled="!can.admin() || busy" @update:model-value="leSet('auto_renew', $event)" /></div>
         <div v-if="detail.env === 'production' && detail.not_after" class="group-row"><div class="label">Für die Weboberfläche verwenden<small>ersetzt ein manuell eingespieltes Zertifikat und wird bei jeder Verlängerung übernommen</small></div>
           <Toggle :model-value="detail.use_web" :disabled="!can.admin() || busy" @update:model-value="leSet('use_web', $event)" /></div>
+      </template>
+      <template v-if="detail.le && detail.env === 'production' && detail.not_after && detail.status !== 'revoked'">
+        <div class="group-row"><div class="label">An andere Dienste übergeben<small>{{ detail.export_result?.path ? `Dateien unter ${detail.export_result.path}, bei jeder Verlängerung aktualisiert` : 'legt Zertifikat und Schlüssel unter /srv/certs ab und lädt eingetragene Empfänger neu' }}</small></div>
+          <Toggle :model-value="detail.export" :disabled="!can.admin() || busy || detail.running" @update:model-value="leSet('export', $event)" /></div>
+        <template v-if="detail.export && detail.export_result">
+          <div v-for="t in detail.export_result.targets" :key="t.name" class="group-row"><div class="label">{{ t.name }}<small :style="t.ok ? '' : 'color:var(--red)'">{{ t.ok ? `übernommen am ${fmtDate(detail.export_result.time)}` : t.message }}</small></div>
+            <span class="badge" :class="t.ok ? 'green' : 'red'">{{ t.ok ? 'aktiv' : 'Fehler' }}</span></div>
+          <div v-if="detail.export_result.error" class="group-row"><span class="small" style="color:var(--red)">{{ detail.export_result.error }}</span></div>
+          <div v-if="can.admin()" class="group-row"><div class="label"><small>{{ detail.export_result.targets.length ? '' : 'Keine Empfänger eingetragen, nur Ablage. ' }}Empfänger stehen auf dem Server in /etc/ipam-certs/targets.json.</small></div>
+            <button type="button" class="btn" :disabled="busy || detail.running" @click="exportAgain">Erneut übergeben</button></div>
+        </template>
       </template>
       <div class="group-row"><div class="label">Gültig</div><span class="small">{{ fmtDay(detail.not_before) }} – {{ fmtDay(detail.not_after) }}</span></div>
       <div class="group-row"><div class="label">Verwendung</div><span class="small">{{ PROFILES[detail.profile] }}</span></div>

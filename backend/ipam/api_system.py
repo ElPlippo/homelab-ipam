@@ -387,8 +387,12 @@ def system_status(db: Session = Depends(get_db), _=Depends(reader)):
         counts["leases6"] = len([l for l in kea.leases(6) if l.get("state", 0) == 0])
     except Exception:
         counts["leases6"] = None
+    from .api_le import export_ok
     le_errors = [{"name": c.names[0], "error": c.last_error} for c in
                  db.query(LeCertificate).filter(LeCertificate.last_error != "").all()]
+    le_errors += [{"name": c.names[0], "error": "Übergabe fehlgeschlagen"} for c in
+                  db.query(LeCertificate).filter(LeCertificate.export.is_(True), LeCertificate.last_error == "").all()
+                  if not export_ok(c)]
     return {"services": services, "deploy": deploy.STATUS, "counts": counts, "le_errors": le_errors,
             "hostname": os.uname().nodename, "server_time": datetime.now(timezone.utc).isoformat()}
 

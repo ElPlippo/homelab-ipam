@@ -1,0 +1,12 @@
+{
+  "targets": [
+    {
+      "name": "Nginx Proxy Manager",
+      "cert": "example.com",
+      "copy_to": "/opt/nginx-proxy-manager/data/custom_ssl/npm-1",
+      "docker": "nginx-proxy-manager",
+      "test": ["nginx", "-t"],
+      "reload": ["nginx", "-s", "reload"]
+    }
+  ]
+}

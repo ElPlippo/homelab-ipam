@@ -114,6 +114,24 @@ eigenen Repository (3.2, 3.4 …): für einen Reihenwechsel in `deploy/setup/com
 * Generierte Dateien (`/etc/bind/ipam/`, `/etc/kea/*.conf`, `/etc/dnsdist/ipam/`, `/etc/caddy/Caddyfile`)
   nicht von Hand ändern, das IPAM überschreibt sie.
 
+## Zertifikate an andere Dienste übergeben
+
+Bei produktiven Let's-Encrypt-Zertifikaten gibt es den Schalter „An andere Dienste übergeben". Das IPAM legt dann
+`fullchain.pem` und `privkey.pem` unter `/srv/certs/<erster Name>/` ab (lesbar für root und die Gruppe `certs`) und
+aktualisiert sie bei jeder Verlängerung. Empfänger, z. B. Nginx Proxy Manager, werden in einer Datei eingetragen,
+die root gehören muss (sie enthält Befehle, die als root laufen):
+
+```sh
+sudo groupadd --system certs
+sudo install -d -m 755 /etc/ipam-certs
+sudo install -m 644 deploy/cert-targets.example.json /etc/ipam-certs/targets.json   # anpassen
+```
+
+Je Empfänger: `cert` (Ordnername unter `/srv/certs`), optional `copy_to` (Zielordner), `docker` (Container, in dem
+`test` und `reload` laufen; ohne Angabe laufen sie auf dem Host), `test` und `reload` als Argumentlisten. Schlägt
+etwas fehl, werden die alten Dateien wiederhergestellt; alte Stände liegen in `/var/backups/ipam-certs`.
+In der Docker-Variante des IPAM ist nur die Ablage möglich (`/srv/certs` als Volume einbinden).
+
 ## Verzeichnisse
 
 | Pfad | Inhalt |
@@ -124,6 +142,7 @@ eigenen Repository (3.2, 3.4 …): für einen Reihenwechsel in `deploy/setup/com
 | `/var/lib/bind/ipam/` | Zonendateien (dynamisch gepflegt) |
 | `/etc/kea/` | generierte Kea-Konfiguration, DDNS-Schlüssel |
 | `/etc/caddy/` | generiertes Caddyfile, eigenes Zertifikat (`tls/`), IPAM-CA (`ca/`) |
+| `/srv/certs/`, `/etc/ipam-certs/` | übergebene Zertifikate und Liste der Empfänger |
 
 Im Docker-Container liegen diese Pfade im Volume (`/data/...`).
 

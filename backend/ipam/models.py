@@ -301,6 +301,8 @@ class LeCertificate(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     auto_renew: Mapped[bool] = mapped_column(Boolean, default=True)
     use_web: Mapped[bool] = mapped_column(Boolean, default=False)       # wird von der Weboberflaeche verwendet
+    export: Mapped[bool] = mapped_column(Boolean, default=False)        # Ablage unter /srv/certs + Empfaenger
+    export_result: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     running: Mapped[bool] = mapped_column(Boolean, default=False)
     step: Mapped[str] = mapped_column(String(255), default="")
     last_error: Mapped[str] = mapped_column(Text, default="")

@@ -52,3 +52,9 @@ def session_scope():
 def init_db():
     from . import models  # noqa: F401
     Base.metadata.create_all(engine)
+    # create_all ergaenzt keine Spalten in vorhandenen Tabellen
+    with engine.begin() as c:
+        have = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(le_certificates)")}
+        for name, ddl in (("export", "BOOLEAN NOT NULL DEFAULT 0"), ("export_result", "JSON")):
+            if name not in have:
+                c.exec_driver_sql(f"ALTER TABLE le_certificates ADD COLUMN {name} {ddl}")

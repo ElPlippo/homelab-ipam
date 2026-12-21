@@ -93,6 +93,7 @@ def le_out(c: LeCertificate) -> dict:
            "profile": "server", "source": "le", "key_type": c.key_type, "key_type_label": KEY_TYPES.get(c.key_type, c.key_type),
            "has_key": bool(c.key_pem), "description": c.description, "serial": "", "status": status, "running": c.running,
            "step": c.step, "last_error": c.last_error, "auto_renew": c.auto_renew, "use_web": c.use_web,
+           "export": c.export, "export_result": c.export_result, "export_ok": export_ok(c),
            "not_before": _aware(c.not_before).isoformat() if c.not_before else None, "not_after": na.isoformat() if na else None,
            "days_left": (na - now).days if na else None, "renew_at": None,
            "next_attempt": _aware(c.next_attempt).isoformat() if c.next_attempt else None,
@@ -119,6 +120,7 @@ class OrderIn(BaseModel):
 class LeUpdate(BaseModel):
     auto_renew: Optional[bool] = None
     use_web: Optional[bool] = None
+    export: Optional[bool] = None
 
 
 class RevokeIn(BaseModel):
@@ -215,6 +217,27 @@ def le_update(cid: int, body: LeUpdate, db: Session = Depends(get_db), _=Depends
             except RuntimeError as e:
                 bad(str(e))
         c.use_web = body.use_web
+    if body.export is not None and body.export != c.export:
+        if body.export:
+            if c.env != "production":
+                bad("Testzertifikate können nicht an andere Dienste übergeben werden")
+            if not c.chain_pem or c.revoked_at:
+                bad("Es liegt kein gültiges Zertifikat vor")
+            if c.running:
+                bad("Die Bestellung läuft noch", 409)
+            if any(export_name(o) == export_name(c) for o in
+                   db.query(LeCertificate).filter(LeCertificate.export.is_(True), LeCertificate.id != c.id)):
+                bad(f"Der Ordner „{export_name(c)}“ wird bereits von einem anderen Zertifikat verwendet", 409)
+            c.export_result = run_export(c)
+            if not c.export_result["path"]:
+                bad(c.export_result["error"])
+        else:
+            try:
+                deploy.helper("cert-unexport", stdin=json.dumps({"name": export_name(c)}))
+            except RuntimeError as e:
+                bad(str(e))
+            c.export_result = None
+        c.export = body.export
     if body.auto_renew is not None:
         c.auto_renew = body.auto_renew
     db.commit()
@@ -226,6 +249,18 @@ def _not_busy(c: LeCertificate):
         bad("Die Bestellung läuft noch", 409)
     if c.use_web:
         bad("Das Zertifikat wird von der Weboberfläche verwendet. Bitte dort zuerst abschalten.", 409)
+    if c.export:
+        bad("Das Zertifikat wird an andere Dienste übergeben. Bitte die Übergabe zuerst abschalten.", 409)
+
+
+@router.post("/certs/{cid}/export")
+def le_export_again(cid: int, db: Session = Depends(get_db), _=Depends(admin)):
+    c = _need(db, cid)
+    if not c.export or c.running or not c.chain_pem:
+        bad("Die Übergabe ist nicht eingeschaltet oder eine Bestellung läuft noch", 409)
+    c.export_result = run_export(c)
+    db.commit()
+    return le_out(c)
 
 
 @router.post("/certs/{cid}/revoke")
@@ -281,6 +316,29 @@ def le_p12(cid: int, body: P12In, db: Session = Depends(get_db), _=Depends(edito
         bad("Es liegt noch kein Zertifikat vor", 409)
     certs = _split(c.chain_pem)
     return p12_response(c.names[0], _fname(_Name(c)), c.key_pem, certs[0], certs[1:], body)
+
+
+# ------------------------------------------------------------------ Uebergabe an andere Dienste (/srv/certs)
+def export_name(c: LeCertificate) -> str:
+    return c.names[0].replace("*", "wildcard")
+
+
+def export_ok(c: LeCertificate) -> bool:
+    r = c.export_result
+    return not c.export or bool(r and not r["error"] and all(t["ok"] for t in r["targets"]))
+
+
+def run_export(c: LeCertificate) -> dict:
+    out = {"path": "", "targets": [], "error": ""}
+    try:
+        out = json.loads(deploy.helper("cert-export", stdin=json.dumps(
+            {"name": export_name(c), "cert": c.chain_pem, "key": c.key_pem})))
+    except Exception as e:     # auch Zeitueberschreitung: darf keine neue Bestellung ausloesen
+        out["error"] = str(e)[:500] if isinstance(e, RuntimeError) else f"Übergabe fehlgeschlagen ({type(e).__name__})"
+    out["time"] = utcnow().isoformat()
+    if out["error"] or not all(t["ok"] for t in out["targets"]):
+        log.warning("Übergabe von %s: %s", c.names[0], out["error"] or [t for t in out["targets"] if not t["ok"]])
+    return out
 
 
 # ------------------------------------------------------------------ Ausfuehrung
@@ -366,6 +424,12 @@ def _run(cid: int):
             c_web = None
     if c_web:
         _install_or_note(cid, c_web)
+    with session_scope() as db:
+        c = db.get(LeCertificate, cid)
+        exporting = c.export
+        db.expunge(c)
+    if exporting:
+        _save(cid, export_result=run_export(c))
     _save(cid, running=False, step="")
 
 
@@ -385,6 +449,18 @@ def due(db: Session) -> list[LeCertificate]:
             if _renew_at(c) <= now and (not c.next_attempt or _aware(c.next_attempt) <= now)]
 
 
+def retry_exports():
+    """Fehlgeschlagene Uebergaben wiederholen (z.B. Container war gestoppt)."""
+    with session_scope() as db:
+        failed = [c.id for c in db.query(LeCertificate).filter(LeCertificate.export.is_(True), LeCertificate.running.is_(False))
+                  if not export_ok(c)]
+    for cid in failed:
+        with session_scope() as db:
+            c = db.get(LeCertificate, cid)
+            db.expunge(c)
+        _save(cid, export_result=run_export(c))
+
+
 async def renew_loop():
     await asyncio.sleep(60)
     while True:
@@ -392,6 +468,7 @@ async def renew_loop():
             with session_scope() as db:
                 for c in due(db):
                     start(db, c)
+            await asyncio.to_thread(retry_exports)
         except Exception:
             log.exception("Let's-Encrypt-Verlängerung")
         await asyncio.sleep(3600)
